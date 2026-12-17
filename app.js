@@ -457,7 +457,7 @@ function closeScreen() {
 
 // ---------- la carte : apparition lente, mouvement, swipe, retour au clavier ----------
 const RETURN_DELAY = 3000;          // ms entre la disparition de la carte et le retour au clavier
-const QUIT_DELAY = 4000;            // ms sur le clavier avant la fermeture de l'App Clip
+const QUIT_DELAY = 40000;            // ms sur le clavier avant la fermeture de l'App Clip soit 40 secondes
 let quitTimer = 0;
 
 // son d'apparition : accord montant et scintillant, synthétisé (aucun fichier à héberger)
