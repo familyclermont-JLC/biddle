@@ -457,6 +457,34 @@ function closeScreen() {
 
 // ---------- la carte : apparition lente, mouvement, swipe, retour au clavier ----------
 const RETURN_DELAY = 3000;          // ms entre la disparition de la carte et le retour au clavier
+const QUIT_DELAY = 4000;            // ms sur le clavier avant la fermeture de l'App Clip
+let quitTimer = 0;
+
+// son d'apparition : accord montant et scintillant, synthétisé (aucun fichier à héberger)
+function cardSound() {
+  try {
+    const ac = audio();                              // contexte déjà débloqué par le clavier
+    const t0 = ac.currentTime;
+    [523.25, 659.25, 783.99, 1046.5, 1318.5, 1568].forEach((f, i) => {
+      const o = ac.createOscillator(), g = ac.createGain(), t = t0 + i * 0.22;
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.12, t + 0.25);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 2);
+      o.connect(g).connect(ac.destination);
+      o.start(t); o.stop(t + 2.1);
+    });
+  } catch (e) {}
+}
+
+async function quitClip() {
+  if (!AK) return;
+  try {
+    const env = await AK.ready();
+    if (env.appClip) await AK.quitAppClip();
+    else if (env.browser && env.caps && env.caps.quit) await AK.call('quit', { browser: true });
+  } catch (e) { console.warn(e); }      // hors Aura : on reste simplement sur le clavier
+}
 const cardLayer = document.getElementById('card');
 const cardEl = cardLayer.querySelector('img');
 cardEl.src = CARD_BACK;
@@ -467,6 +495,7 @@ const pos = { x: 0, y: 0, vx: 0, vy: 0 };
 function showCard() {
   if (cardState !== 'none' || busy || !phone.classList.contains('open')) return;
   cardState = 'in';
+  cardSound();
   pos.x = pos.y = pos.vx = pos.vy = 0;
   cardT0 = performance.now();
   cardLayer.classList.add('on');
@@ -519,7 +548,10 @@ function endDrag(e) {
   pos.vx = dx * out; pos.vy = dy * out;
   cardState = 'gone';
   haptic.key();
-  returnTimer = setTimeout(closeScreen, RETURN_DELAY);
+  returnTimer = setTimeout(() => {
+    closeScreen();                                  // annule returnTimer : d'où le minuteur séparé
+    quitTimer = setTimeout(quitClip, QUIT_DELAY);
+  }, RETURN_DELAY);
 }
 cardLayer.addEventListener('pointerup', endDrag);
 cardLayer.addEventListener('pointercancel', endDrag);

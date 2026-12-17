@@ -10,12 +10,18 @@
  *   AuraKit.flic          Flic 2 buttons: pairing, gestures, per-button actions, data-flic elements
  *   AuraKit.statusBar     show or hide the iOS status bar at any time
  *   AuraKit.orientation   lock the screen rotation
+ *   AuraKit.systemGestures  edge swipes: the first one goes to the page, not to iOS
  *   AuraKit.volumeButtons the volume buttons as triggers
  *   AuraKit.keyboard      bar above the keyboard, text formatting, input bar glued to the keyboard
  *   AuraKit.experimental.glass   EXPERIMENTAL native Liquid Glass buttons over HTML elements
  *   AuraKit.camera        camera, torch, snapshots
+ *   AuraKit.share         iOS share sheet: text, link, images (Save Image → Photos), files
+ *   AuraKit.savePhoto()   saves an image straight to Photos (Aura Browser; share sheet in the App Clip)
+ *   AuraKit.keepScreenAwake()  keeps the screen on while the page is on screen
  *   AuraKit.contact       contact card (virtual business card), ready to save
  *   AuraKit.device()      device identifiers
+ *   AuraKit.registerDevice()  records the phone that opened the App Clip in devices_appcliped/ on the server
+ *   AuraKit.checkDevice()     sends the phone to another page when its file there says "off"
  *   AuraKit.quitAppClip() closes the App Clip
  *   iframes               pages inside an iframe get the same API through their parent page
  *
@@ -65,10 +71,12 @@
   // Native functions an iframe may call through its parent page. The peer link goes through AuraKit.link() instead.
   var FRAME_CALLS = ['capabilities', 'deviceInfo', 'haptic', 'prepareHaptics', 'proximity.start', 'proximity.stop',
     'statusBar.set', 'statusBar.get', 'orientation.lock', 'orientation.unlock', 'orientation.get',
+    'systemGestures.defer', 'systemGestures.allow', 'systemGestures.reset', 'systemGestures.get',
     'volumeButtons.start', 'volumeButtons.stop', 'contact.add',
     'bluetooth.state', 'bluetooth.requestDevice', 'bluetooth.scan', 'bluetooth.stopScan', 'bluetooth.connect',
     'bluetooth.disconnect', 'bluetooth.read', 'bluetooth.write', 'bluetooth.startNotifications', 'bluetooth.stopNotifications',
-    'flic.start', 'flic.state', 'flic.pair', 'flic.cancelPairing', 'flic.arm', 'flic.mode', 'flic.connect', 'flic.disconnect', 'flic.forget'];
+    'flic.start', 'flic.state', 'flic.pair', 'flic.cancelPairing', 'flic.arm', 'flic.mode', 'flic.connect', 'flic.disconnect', 'flic.forget',
+    'torch.set', 'torch.get', 'share', 'photos.save'];
 
   function callNative(path, args) {
     var A = native();
@@ -369,6 +377,135 @@
     });
   }
 
+  // ------------------------------------------------------------------ Device id and registration
+  // Aura gives the App Clip no identifier of its own for the phone (vendorId is empty, userId is the tag's),
+  // so AuraKit makes one: a random UUID kept in localStorage. It lasts until iOS deletes the App Clip's data.
+  var DEVICE_ID_KEY = 'aurakit.deviceId';
+  var memoryDeviceId = null;
+  function newUuid() {
+    if (window.crypto && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    var b = new Uint8Array(16);
+    if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(b);
+    else for (var i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
+    b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+    var h = Array.prototype.map.call(b, function (x) { return (x + 256).toString(16).slice(1); }).join('');
+    return h.slice(0, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16) + '-' + h.slice(16, 20) + '-' + h.slice(20);
+  }
+  var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  /** This phone's identifier for this site: a UUID made on the first call and kept in localStorage. */
+  function deviceId() {
+    var id = null;
+    try { id = localStorage.getItem(DEVICE_ID_KEY); } catch (e) { /* storage blocked */ }
+    if (id && UUID_RE.test(id)) return id.toLowerCase();
+    if (memoryDeviceId) return memoryDeviceId;
+    id = newUuid().toLowerCase();
+    try { localStorage.setItem(DEVICE_ID_KEY, id); } catch (e) { memoryDeviceId = id; }
+    return id;
+  }
+
+  /** Sends this phone's id and info to a script on the page's server (server/aurakit-devices.php), which
+   * keeps one file per phone in devices_appcliped/. Only in the App Clip unless appClipOnly is false.
+   * options: { url = 'aurakit-devices.php', appClipOnly = true, extra, timeout = 8000 }.
+   * Resolves to { registered: true, id, launches, firstSeen, lastSeen, isNew } or { registered: false, id, reason }. */
+  async function registerDevice(options) {
+    var o = options || {};
+    var e = await ready();
+    var id = deviceId();
+    if (o.appClipOnly !== false && !e.appClip) {
+      return { registered: false, id: id, reason: e.available ? 'Not in the App Clip.' : e.reason };
+    }
+    var info = (await device()) || {};
+    var screen = info.screen || {};
+    var locale = info.locale || {};
+    var body = {
+      id: id,
+      appClip: !!e.appClip,
+      tag: info.userId || null,
+      page: location.href.split('#')[0],
+      model: info.model || null,
+      modelIdentifier: info.modelIdentifier || null,
+      modelName: info.modelName || null,
+      systemName: info.systemName || null,
+      systemVersion: info.systemVersion || null,
+      language: locale.language || null,
+      region: locale.region || null,
+      timeZone: locale.timeZone || null,
+      screen: screen.nativeWidth ? screen.nativeWidth + 'x' + screen.nativeHeight : null,
+      extra: o.extra === undefined ? null : o.extra,
+    };
+    var url = new URL(o.url || 'aurakit-devices.php', location.href).href;
+    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, o.timeout || 8000) : null;
+    var res;
+    try {
+      res = await fetch(url, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        credentials: 'same-origin', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined,
+      });
+    } catch (err) {
+      throw new Error('registerDevice: ' + (err && err.name === 'AbortError' ? 'the server did not answer.' : 'could not reach ' + url + '.'));
+    } finally { if (timer) clearTimeout(timer); }
+    var data = null;
+    try { data = await res.json(); } catch (err) { /* not JSON */ }
+    if (!res.ok || !data || !data.ok) {
+      throw new Error('registerDevice: ' + ((data && data.error) || 'the server answered ' + res.status + ' (is ' + url + ' installed?).'));
+    }
+    return { registered: true, id: data.id, status: data.status || 'on', launches: data.launches, firstSeen: data.first_seen,
+      lastSeen: data.last_seen, isNew: !!data.new };
+  }
+
+  /** Asks the server for this phone's status ("on" or "off" in its devices_appcliped/ file) and goes to
+   * options.redirect when it is "off". Call it as early as possible: the page is hidden until it answers.
+   * options: { redirect, url = 'aurakit-devices.php', appClipOnly = true, unknown = 'continue',
+   *            onError = 'continue', hidePage = true, timeout = 5000 }.
+   * Resolves to { status: 'on' | 'off' | 'unknown' | 'error' | 'skipped', id, redirected, reason }. */
+  async function checkDevice(options) {
+    var o = options || {};
+    var html = document.documentElement;
+    var hidden = o.hidePage !== false && !html.style.visibility;
+    if (hidden) html.style.visibility = 'hidden';
+    var show = function () { if (hidden) { html.style.visibility = ''; hidden = false; } };
+    var id = deviceId();
+    var result;
+    try {
+      var e = await ready();
+      if (o.appClipOnly !== false && !e.appClip) {
+        result = { status: 'skipped', id: id, redirected: false, reason: e.available ? 'Not in the App Clip.' : e.reason };
+      } else {
+        var url = new URL(o.url || 'aurakit-devices.php', location.href);
+        url.searchParams.set('id', id);
+        var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, o.timeout || 5000) : null;
+        try {
+          var res = await fetch(url.href, { credentials: 'same-origin', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+          var data = null;
+          try { data = await res.json(); } catch (err) { /* not JSON */ }
+          if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || 'the server answered ' + res.status + '.');
+          result = { status: !data.found ? 'unknown' : data.status === 'off' ? 'off' : 'on', id: id, redirected: false };
+        } catch (err) {
+          result = { status: 'error', id: id, redirected: false,
+            reason: err && err.name === 'AbortError' ? 'the server did not answer.' : (err && err.message) || String(err) };
+        } finally { if (timer) clearTimeout(timer); }
+      }
+    } catch (err) {
+      result = { status: 'error', id: id, redirected: false, reason: (err && err.message) || String(err) };
+    }
+    var go = result.status === 'off' || (result.status === 'unknown' && o.unknown === 'redirect') ||
+      (result.status === 'error' && o.onError === 'redirect');
+    if (go && o.redirect) {
+      var target = new URL(o.redirect, location.href);
+      if (target.href.split('#')[0] !== location.href.split('#')[0]) {
+        result.redirected = true;
+        location.replace(target.href);
+        return result;            // the page stays hidden while the browser leaves it
+      }
+      result.reason = 'redirect points to this page.';
+    }
+    if (result.status === 'error') console.warn('[AuraKit] checkDevice:', result.reason);
+    show();
+    return result;
+  }
+
   // ------------------------------------------------------------------ Proximity
   var proxWatchers = new Set();
   var proximity = {
@@ -432,6 +569,22 @@
     },
     unlock: async function () { await requireCap('orientationLock', 'AuraKit.orientation'); return orientation._apply(await call('orientation.unlock')); },
     get: async function () { await requireCap('orientationLock', 'AuraKit.orientation'); return orientation._apply(await call('orientation.get')); },
+  };
+
+  var systemGestures = {
+    /** Last known deferred edges (null until the first call). */
+    deferred: null,
+    _apply: function (s) { if (s) systemGestures.deferred = s.deferred || []; return s; },
+    /** edges: 'all' (default) or some of 'top', 'bottom', 'left', 'right'. Resolves to { deferred, default }. */
+    defer: async function (edges) {
+      await requireCap('systemGestures', 'AuraKit.systemGestures');
+      return systemGestures._apply(await call('systemGestures.defer', edges === undefined ? 'all' : edges));
+    },
+    /** One swipe runs the iOS gesture again on every edge. */
+    allow: async function () { await requireCap('systemGestures', 'AuraKit.systemGestures'); return systemGestures._apply(await call('systemGestures.allow')); },
+    /** Back to the default: every edge in the App Clip, none in Aura Browser. */
+    reset: async function () { await requireCap('systemGestures', 'AuraKit.systemGestures'); return systemGestures._apply(await call('systemGestures.reset')); },
+    get: async function () { await requireCap('systemGestures', 'AuraKit.systemGestures'); return systemGestures._apply(await call('systemGestures.get')); },
   };
 
   var volumeWatchers = new Set();
@@ -884,23 +1037,20 @@
       quiet(video.play());
     },
     track: function () { return camera.stream ? camera.stream.getVideoTracks()[0] : null; },
+    /** true if the torch can be used: Aura's native torch, or the open camera's. */
     hasTorch: function () {
+      if (env && env.available && env.caps && env.caps.torch) return true;
       var t = camera.track();
       var c = t && t.getCapabilities ? t.getCapabilities() : null;
       return !!(c && c.torch);
     },
-    /** Torch on/off (opens the back camera if needed). Resolves to the reported torch state. */
-    torch: async function (on) {
-      if (on === undefined) on = true;
-      if (!camera.stream || camera.facing !== 'environment') {
-        if (!on) return false;
-        await camera.open({ facing: 'environment' });
-      }
-      var track = camera.track();
-      await track.applyConstraints({ advanced: [{ torch: !!on }] });
-      var s = track.getSettings ? track.getSettings() : {};
-      return s.torch === undefined ? !!on : !!s.torch;
-    },
+    /**
+     * Torch on/off. Resolves to the reported torch state.
+     * In Aura, with no back camera open on the page, the torch is driven natively (no camera, no permission prompt);
+     * otherwise through the camera's `torch` constraint (opens the back camera if needed).
+     * camera.torch.level(0..1) sets the power (Aura only, see below).
+     */
+    torch: null,
     /** JPEG data URL of the current frame. options: { maxSize: 240, quality: 0.7, type: 'image/jpeg' }. */
     snapshot: async function (options) {
       var o = Object.assign({ maxSize: 240, quality: 0.7, type: 'image/jpeg' }, options);
@@ -983,6 +1133,189 @@
     /** True when Aura can show the native contact card (after AuraKit.ready()). */
     get supported() { return !!(env && env.available && env.caps && env.caps.contacts); },
   };
+
+  var webTorchTrack = function () { return camera.stream && camera.facing === 'environment' ? camera.track() : null; };
+  var nativeTorch = function () { return ready().then(function (e) { return !!(e.available && e.caps && e.caps.torch); }); };
+  var clampLevel = function (v) { v = Number(v); return isFinite(v) ? Math.min(1, Math.max(0, v)) : 1; };
+
+  camera.torch = async function (on) {
+    if (on === undefined) on = true;
+    var native = await nativeTorch();
+    var track = webTorchTrack();
+    if (native && (!track || !on)) {
+      // Turning off: also clear the camera's torch if the page lit it that way.
+      if (!on && track) await track.applyConstraints({ advanced: [{ torch: false }] }).catch(function () {});
+      var s = await call('torch.set', on ? 1 : 0);
+      return !!s.on;
+    }
+    if (!track) {
+      if (!on) return false;
+      await camera.open({ facing: 'environment' });
+      track = camera.track();
+    }
+    await track.applyConstraints({ advanced: [{ torch: !!on }] });
+    var st = track.getSettings ? track.getSettings() : {};
+    return st.torch === undefined ? !!on : !!st.torch;
+  };
+
+  /**
+   * Torch power, from 0 (off) to 1 (strongest available). Resolves to the level applied (0 when off).
+   * Without an argument, resolves to the current level.
+   * In Aura it is set natively; iOS may cap it when the iPhone is hot. Elsewhere the web only knows on/off:
+   * any level above 0 turns the torch fully on.
+   */
+  camera.torch.level = async function (value) {
+    if (await nativeTorch()) {
+      var s = value === undefined ? await call('torch.get') : await call('torch.set', clampLevel(value));
+      return s.on ? Number(s.level) || 0 : 0;
+    }
+    if (value === undefined) {
+      var track = webTorchTrack();
+      var st = track && track.getSettings ? track.getSettings() : {};
+      return st.torch ? 1 : 0;
+    }
+    return (await camera.torch(clampLevel(value) > 0)) ? 1 : 0;
+  };
+
+  // ------------------------------------------------------------------ Share
+  var EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/heic': 'heic',
+    'application/pdf': 'pdf', 'text/plain': 'txt', 'image/svg+xml': 'svg', 'video/mp4': 'mp4' };
+  var fileName = function (type, i, name) { return name || ('image-' + (i + 1) + '.' + (EXT[type] || 'bin')); };
+
+  // Anything image-like or file-like → Blob: data URL, URL, Blob / File, <canvas>, <img>, { data, type, name }.
+  async function toBlob(item) {
+    if (item instanceof Blob) return item;
+    if (typeof HTMLCanvasElement !== 'undefined' && item instanceof HTMLCanvasElement) {
+      return new Promise(function (resolve, reject) {
+        item.toBlob(function (b) { if (b) resolve(b); else reject(new Error('The canvas could not be exported.')); }, 'image/png');
+      });
+    }
+    if (typeof HTMLImageElement !== 'undefined' && item instanceof HTMLImageElement) item = item.currentSrc || item.src;
+    if (item && typeof item === 'object' && 'data' in item) {
+      var b = await toBlob(item.data);
+      return item.type && b.type !== item.type ? new Blob([b], { type: item.type }) : b;
+    }
+    if (typeof item === 'string') {
+      var res = await fetch(item);           // data: URLs too
+      if (!res.ok) throw new Error('Could not load ' + item.slice(0, 80) + ' (' + res.status + ').');
+      return res.blob();
+    }
+    throw new TypeError('AuraKit.share: unsupported file (use a data URL, URL, Blob, canvas or img).');
+  }
+  function blobBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(String(r.result).replace(/^data:[^,]*,/, '')); };
+      r.onerror = function () { reject(r.error || new Error('The file could not be read.')); };
+      r.readAsDataURL(blob);
+    });
+  }
+
+  /**
+   * Opens the iOS share sheet. options: { text, url, title, image, images, files }
+   * (image / images / files: data URL, URL, Blob / File, <canvas>, <img> or { data, type, name }).
+   * Resolves to { completed, activity, savedToPhotos, native }: activity is the iOS activity chosen
+   * ('com.apple.UIKit.activity.SaveToCameraRoll' for Save Image), or null.
+   * In Aura images are passed as images, so the sheet offers Save Image (Photos). In the App Clip, Apple may not
+   * offer it. Outside Aura, uses the Web Share API (activity is then always null).
+   */
+  async function share(options) {
+    var o = options || {};
+    var items = [].concat(o.image || [], o.images || [], o.files || []);
+    var names = items.map(function (it) { return it && it.name ? String(it.name) : null; });
+    var blobs = await Promise.all(items.map(toBlob));
+    var e = await ready();
+    if (e.available && e.caps && e.caps.share) {
+      var files = await Promise.all(blobs.map(async function (b, i) {
+        return { data: await blobBase64(b), type: b.type || '', name: fileName(b.type, i, names[i]) };
+      }));
+      var r = await call('share', { text: o.text == null ? null : String(o.text), url: o.url == null ? null : String(o.url), files: files });
+      return Object.assign({ completed: false, activity: null, savedToPhotos: false }, r, { native: true });
+    }
+    if (!navigator.share) throw new Error('Sharing is not available on this page.');
+    var data = {};
+    if (o.title) data.title = String(o.title);
+    if (o.text) data.text = String(o.text);
+    if (o.url) data.url = String(o.url);
+    if (blobs.length) {
+      data.files = blobs.map(function (b, i) { return new File([b], fileName(b.type, i, names[i]), { type: b.type }); });
+      if (navigator.canShare && !navigator.canShare({ files: data.files })) throw new Error('This browser cannot share these files.');
+    }
+    try {
+      await navigator.share(data);
+      return { completed: true, activity: null, savedToPhotos: false, native: false };
+    } catch (err) {
+      if (err && err.name === 'AbortError') return { completed: false, activity: null, savedToPhotos: false, native: false };
+      throw err;
+    }
+  }
+
+  /**
+   * Saves an image (or a video) straight to Photos, with no share sheet. item: data URL, URL, Blob / File,
+   * <canvas>, <img> or { data, type, name }. options: { name, fallback = true }.
+   * Aura Browser saves it at once (iOS asks once for permission to add photos). Where that is not offered
+   * (App Clip, older Aura, plain browser), it opens the share sheet instead, unless fallback is false.
+   * Resolves to { saved, method: 'photos' | 'share', id }: saved is false if the share sheet was closed
+   * without Save Image (outside Aura, saved stays false: the Web Share API does not say what was chosen).
+   */
+  async function savePhoto(item, options) {
+    var o = options || {};
+    var name = o.name || (item && item.name ? String(item.name) : null);
+    var blob = await toBlob(item);
+    var e = await ready();
+    if (e.available && e.caps && e.caps.savePhoto) {
+      var r = await call('photos.save', { data: await blobBase64(blob), type: blob.type || '', name: fileName(blob.type, 0, name) });
+      return { saved: !!(r && r.saved), method: 'photos', id: (r && r.id) || null };
+    }
+    if (o.fallback === false) throw new Error('Saving to Photos is not available here' + (e.appClip ? ' (App Clip).' : '.'));
+    var s = await share({ files: [{ data: blob, type: blob.type, name: fileName(blob.type, 0, name) }] });
+    return { saved: !!s.savedToPhotos, method: 'share', id: null };
+  }
+
+  // ------------------------------------------------------------------ Screen awake
+  // Screen Wake Lock API, nothing native: iOS drops the lock whenever the page leaves the screen,
+  // so it is asked for again when the page comes back, and at the next tap if a request was refused.
+  var awake = { wanted: false, lock: null, listening: false };
+
+  function awakeState() {
+    return { active: !!(awake.lock && !awake.lock.released), wanted: awake.wanted, supported: !!(navigator.wakeLock && navigator.wakeLock.request) };
+  }
+
+  async function requestAwake() {
+    if (!awake.wanted || (awake.lock && !awake.lock.released) || document.visibilityState !== 'visible') return;
+    try {
+      var lock = await navigator.wakeLock.request('screen');
+      if (!awake.wanted) { quiet(lock.release()); return; }
+      awake.lock = lock;
+    } catch (err) {
+      awake.lock = null;   // usually: no tap yet, or a frame without allow="screen-wake-lock"; the next tap retries
+    }
+  }
+
+  function onAwakeEvent() { requestAwake(); }
+
+  /**
+   * Keeps the screen on while the page is on screen. keepScreenAwake(false) lets it sleep again.
+   * Resolves to { active, wanted, supported }. If active is false, call it again from a tap.
+   */
+  async function keepScreenAwake(on) {
+    awake.wanted = on !== false;
+    var supported = !!(navigator.wakeLock && navigator.wakeLock.request);
+    if (!awake.wanted) {
+      var lock = awake.lock;
+      awake.lock = null;
+      if (lock && !lock.released) await quiet(lock.release());
+      return awakeState();
+    }
+    if (!supported) return awakeState();
+    if (!awake.listening) {
+      awake.listening = true;
+      document.addEventListener('visibilitychange', onAwakeEvent);
+      document.addEventListener('pointerdown', onAwakeEvent, true);
+    }
+    await requestAwake();
+    return awakeState();
+  }
 
   // ------------------------------------------------------------------ Bluetooth LE
   // '0000180d-0000-1000-8000-00805f9b34fb', '180d' and '180D' all become '180D'.
@@ -1515,9 +1848,21 @@
     if (!env.available) throw new Error('Aura is not available on this page.');
     if (!env.appClip) throw new Error('quitAppClip() only works in the AuraClip App Clip.');
     if (mode !== 'native') throw new Error('quitAppClip() must be called from the main page, not from an iframe.');
+    if (env.caps && env.caps.quit) {
+      // Recent Aura: the native bridge divides by zero on purpose.
+      try { await callNative('quit', [{}]); } catch (e) { throw new Error('The App Clip did not quit: ' + (e && e.message || e)); }
+      throw new Error('The App Clip did not quit.');
+    }
     try { await callNative('peer.join', [{ room: '~quit-' + uid(), timeout: QUIT_TIMEOUT }]); } catch (e) { /* see below */ }
     throw new Error('The App Clip did not quit (check that Bluetooth is on and allowed).');
   }
+  /** How quitAppClip() closes the App Clip here: 'divideByZero', 'bluetooth' or null (not possible here). */
+  quitAppClip.method = function () {
+    return ready().then(function (e) {
+      if (!e.available || !e.appClip || mode !== 'native') return null;
+      return e.caps && e.caps.quit ? 'divideByZero' : 'bluetooth';
+    });
+  };
 
   // ------------------------------------------------------------------ Flic buttons
   // Flic 2 buttons through the official library built into Aura and the App Clip.
@@ -1693,14 +2038,25 @@
     haptics: haptics,
     haptic: function () { return haptics.play.apply(null, arguments); },
     device: device,
+    /** This phone's id for this site (a UUID kept in localStorage). */
+    deviceId: deviceId,
+    /** Records this phone in devices_appcliped/ on the page's server (needs server/aurakit-devices.php). */
+    registerDevice: registerDevice,
+    /** Goes to options.redirect when this phone is "off" in devices_appcliped/; otherwise the page goes on. */
+    checkDevice: checkDevice,
     proximity: proximity,
     statusBar: statusBar,
     orientation: orientation,
+    systemGestures: systemGestures,
     volumeButtons: volumeButtons,
     keyboard: keyboard,
     /** Features that may change or not work everywhere yet. */
     experimental: { glass: glass },
     camera: camera,
+    share: share,
+    savePhoto: savePhoto,
+    /** Keeps the screen on while the page is on screen (Screen Wake Lock API); false lets it sleep. */
+    keepScreenAwake: keepScreenAwake,
     contact: contact,
     ble: ble,
     flic: flic,
