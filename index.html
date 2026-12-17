@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Aura Tronic</title>
+<style>
+  /* 1rem = 1 point iOS (écran de référence : 390 pt de large) */
+  html { font-size: calc(min(100vw, 430px) / 390); background: #000; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  body {
+    font-family: -apple-system, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    color: #fff;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+    overscroll-behavior: none;
+  }
+  #phone {
+    position: fixed; top: 0; bottom: 0; left: 50%;
+    width: 390rem; transform: translateX(-50%);
+    overflow: hidden; background: #000;
+  }
+
+  /* ---------- scène 3D (sous l'écran) ---------- */
+  #pcb { position: absolute; inset: 0; visibility: hidden; }
+  #pcb canvas { display: block; width: 100% !important; height: 100% !important; }
+  #phone.open #pcb { visibility: visible; }
+
+  /* ---------- interface clavier ---------- */
+  .ui { position: absolute; inset: 0; background: #000; }
+  #phone.open #ui { visibility: hidden; }
+
+  /* barre de statut factice (seulement sur ordinateur, l'iPhone affiche la vraie) */
+  .sb { position: absolute; left: 0; right: 0; top: 0; height: 54rem; display: none; }
+  body.fake-sb .sb { display: block; }
+  .sb .time { position: absolute; left: 33rem; top: 15rem; font-size: 17rem; font-weight: 600; letter-spacing: -.2rem; }
+  .sb svg { position: absolute; top: 19rem; }
+
+  .display {
+    /* centre à 750 pt du bas, comme sur iOS 26 (102 pt du haut sur un écran de 852 pt) */
+    position: absolute; left: 20rem; right: 20rem; top: max(16rem, calc(100% - 776rem)); height: 52rem;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 37rem; font-weight: 300; letter-spacing: .2rem; white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .display .ast { display: inline-block; width: .5em; height: .5em; vertical-align: .1em; margin: 0 .02em; }
+  .add {
+    position: absolute; right: 16rem; width: 33rem; height: 30rem; top: max(4rem, calc(100% - 797rem));
+    opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .add svg { width: 100%; height: 100%; display: block; }
+  .has-num .add { opacity: 1; pointer-events: auto; }
+
+  .key {
+    position: absolute; width: 77.5rem; height: 77.5rem; border-radius: 50%;
+    background:
+      radial-gradient(120% 100% at 50% 0%, rgba(255,255,255,.035), rgba(255,255,255,0) 60%),
+      #212121;
+    box-shadow:
+      inset 0 0 0 .7rem rgba(255,255,255,.075),
+      inset 0 1.2rem 1.4rem -0.6rem rgba(255,255,255,.07),
+      inset 0 -1rem 1.6rem -0.6rem rgba(0,0,0,.45);
+    transition: background-color .45s ease-out;
+    cursor: pointer;
+  }
+  .key.down { background-color: #5c5c5c; transition: none; }
+  .key .d {
+    position: absolute; left: 0; right: 0; top: calc(50% - 6.5rem);
+    transform: translateY(-50%);
+    text-align: center; font-size: 38.5rem; line-height: 1; font-weight: 400;
+  }
+  .key .l {
+    position: absolute; left: 0; right: 0; top: calc(50% + 17rem);
+    transform: translateY(-50%);
+    text-align: center; font-size: 10.5rem; line-height: 1; font-weight: 700;
+    letter-spacing: 2.7rem; text-indent: 2.7rem;
+  }
+  .key.l2 .d { top: calc(50% - 10rem); }
+  .key.l2 .l { top: calc(50% + 11rem); font-size: 9.5rem; }
+  .key .l2 { position: absolute; left: 0; right: 0; top: calc(50% + 23rem); transform: translateY(-50%); text-align: center; font-size: 10rem; line-height: 1; font-weight: 600; letter-spacing: 1.2rem; text-indent: 1.2rem; color: #ddd; }
+  .key.l2.one .d, .key.l2.zero .d { top: calc(50% - 8rem); }
+  .key.star .d { top: 50%; line-height: 0; }
+  .key.star .d .ast { width: 19rem; height: 19rem; }
+  .key.hash .d { top: 50%; font-size: 35rem; font-weight: 400; }
+  .key.zero .d { top: calc(50% - 7.5rem); }
+  .key.zero .l { top: calc(50% + 15.5rem); font-size: 17rem; font-weight: 500; letter-spacing: 0; text-indent: 0; }
+
+  .key.l2.zero .l { top: calc(50% + 9.5rem); font-size: 14rem; }
+  .key.l2.zero .l2 { top: calc(50% + 24rem); }
+
+  /* petit point dans le 0 tant que la scène 3D n'est pas prête */
+  body.pcb-loading .key.zero::after {
+    content: ""; position: absolute; left: 50%; top: 9rem; width: 4rem; height: 4rem; margin-left: -2rem;
+    border-radius: 50%; background: rgba(255,255,255,.55);
+  }
+
+  .call {
+    position: absolute; width: 78rem; height: 78rem; border-radius: 50%;
+    left: calc(195rem - 39rem); bottom: calc(170rem - 39rem);
+    background:
+      radial-gradient(120% 100% at 50% 0%, rgba(255,255,255,.07), rgba(255,255,255,0) 55%),
+      #1c8a37;
+    box-shadow:
+      inset 0 0 0 1rem rgba(95,230,120,.65),
+      inset 0 1.4rem 1.6rem -0.6rem rgba(190,255,190,.22),
+      inset 0 -1.2rem 2rem -0.6rem rgba(0,0,0,.25);
+    transition: background-color .45s ease-out;
+  }
+  .call.down { background-color: #4cc867; transition: none; }
+  .call svg { position: absolute; left: 50%; top: 50%; width: 32rem; height: 32rem; transform: translate(-50%,-50%); }
+
+  .del {
+    position: absolute; width: 60rem; height: 60rem;
+    left: calc(297rem - 30rem); bottom: calc(170rem - 30rem);
+    opacity: 0; pointer-events: none; transition: opacity .2s;
+  }
+  .has-num .del { opacity: 1; pointer-events: auto; }
+  .del svg { position: absolute; left: 50%; top: 50%; width: 34rem; height: 24rem; transform: translate(-50%,-50%); }
+  .del.down svg { opacity: .45; }
+
+  .tabs {
+    position: absolute; left: 21rem; width: 347rem; bottom: 22rem; height: 60rem;
+    border-radius: 30rem;
+    background: linear-gradient(#262626, #1f1f1f);
+    box-shadow: inset 0 0 0 .7rem rgba(255,255,255,.09), 0 0 0 .5rem rgba(0,0,0,.6);
+  }
+  .tab { position: absolute; top: 0; height: 60rem; width: 70rem; margin-left: -35rem; text-align: center; }
+  .tab svg { position: absolute; left: 50%; top: 9rem; transform: translateX(-50%); }
+  .tab span { position: absolute; left: -12rem; right: -12rem; top: 41rem; font-size: 10.5rem; font-weight: 500; letter-spacing: .1rem; white-space: nowrap; }
+  .tab span.small { font-size: 9rem; letter-spacing: 0; }
+  .tab.sel { color: #3b8ff7; }
+  body.lang-wait .tab span { visibility: hidden; }
+  .tab.sel::before {
+    content: ""; position: absolute; left: -5rem; right: -5rem; top: 3rem; bottom: 3rem;
+    border-radius: 27rem; background: #101010;
+  }
+
+  /* ---------- la carte ---------- */
+  #card {
+    position: absolute; inset: 0; z-index: 5; display: none;
+    align-items: center; justify-content: center; perspective: 900rem; touch-action: none;
+    background: rgba(0,0,0,0); transition: background-color 2.5s ease;
+  }
+  #card.on { display: flex; }
+  #card.show { background: rgba(0,0,0,.45); }
+  #card img {
+    width: 250rem; height: auto; border-radius: 13rem; pointer-events: none;
+    box-shadow: 0 18rem 50rem rgba(0,0,0,.7);
+    opacity: 0; filter: blur(8rem) brightness(1.8);
+    transition: opacity 3s ease-in, filter 3s ease-out;       /* durée de l'apparition */
+    will-change: transform;
+  }
+  #card.show img { opacity: 1; filter: none; }
+
+  /* ---------- ouverture de l'écran ---------- */
+  #doors { position: absolute; inset: 0; perspective: 900rem; pointer-events: none; display: none; }
+  #doors.on { display: block; }
+  .door {
+    position: absolute; top: 0; bottom: 0; width: 50%;
+    transform-style: preserve-3d;
+    transition: transform 1.25s cubic-bezier(.55,0,.15,1), opacity .5s ease-in .85s;
+  }
+  .door.l { left: 0; transform-origin: 0 50%; }
+  .door.r { right: 0; transform-origin: 100% 50%; }
+  .door .face { position: absolute; inset: 0; overflow: hidden; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+  .door .face .ui { width: 200%; }
+  .door.r .face .ui { left: -100%; }
+  .door .shade { position: absolute; inset: 0; background: #000; opacity: 0; transition: opacity 1.25s; }
+  .door .back {
+    position: absolute; inset: 0; transform: rotateY(180deg);
+    backface-visibility: hidden; -webkit-backface-visibility: hidden;
+    background:
+      repeating-linear-gradient(90deg, rgba(255,255,255,.025) 0 1rem, transparent 1rem 3rem),
+      linear-gradient(90deg, #1a1d22, #0c0e11);
+  }
+  #doors.open .door.l { transform: rotateY(-108deg); opacity: 0; }
+  #doors.open .door.r { transform: rotateY(108deg); opacity: 0; }
+  #doors.open .shade { opacity: .75; }
+
+  .seam {
+    position: absolute; left: 50%; top: 0; bottom: 0; width: 2rem; margin-left: -1rem;
+    background: linear-gradient(transparent, #8fe3ff 15%, #fff 50%, #8fe3ff 85%, transparent);
+    box-shadow: 0 0 10rem 3rem rgba(60,180,255,.75), 0 0 40rem 10rem rgba(40,140,255,.35);
+    transform: scaleY(0); opacity: 0; pointer-events: none;
+  }
+  .seam.on { animation: seam .5s cubic-bezier(.3,0,.2,1) forwards; }
+  @keyframes seam { 0% { transform: scaleY(0); opacity: 0; } 30% { opacity: 1; } 100% { transform: scaleY(1); opacity: 1; } }
+  .ui.glitch { animation: glitch .45s steps(2) 1; }
+  @keyframes glitch {
+    0% { filter: none; } 20% { filter: brightness(1.8) hue-rotate(160deg); transform: translateX(1.5rem); }
+    40% { filter: none; transform: none; } 60% { filter: brightness(1.4) contrast(1.6); transform: translateX(-1rem); }
+    100% { filter: none; transform: none; }
+  }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script src="aurakit.js"></script>
+</head>
+<body class="pcb-loading">
+<div id="phone">
+  <div id="pcb"></div>
+
+  <div id="ui" class="ui">
+    <div class="sb">
+      <div class="time">22:31</div>
+      <svg style="left:285rem" width="20rem" height="13rem" viewBox="0 0 20 13"><rect x="0" y="8.5" width="3.5" height="4.5" rx="1" fill="#fff"/><rect x="5.3" y="6" width="3.5" height="7" rx="1" fill="#fff"/><rect x="10.6" y="3.2" width="3.5" height="9.8" rx="1" fill="#fff"/><rect x="15.9" y="0" width="3.5" height="13" rx="1" fill="#5a5a5a"/></svg>
+      <svg style="left:310rem" width="18rem" height="13rem" viewBox="0 0 18 13"><path d="M9 12.6 6.3 9.8a3.9 3.9 0 0 1 5.4 0zM3.7 7.2a7.6 7.6 0 0 1 10.6 0l-1.5 1.5a5.5 5.5 0 0 0-7.6 0zM1 4.5a11.4 11.4 0 0 1 16 0l-1.5 1.5a9.3 9.3 0 0 0-13 0z" fill="#fff"/></svg>
+      <svg style="left:334rem;top:17rem" width="29rem" height="15rem" viewBox="0 0 29 15"><rect x=".5" y=".5" width="25" height="14" rx="4.3" fill="#fff" fill-opacity=".35"/><rect x="0" y="0" width="20" height="15" rx="4.6" fill="#fff"/><path d="M27 5v5a2.6 2.6 0 0 0 0-5z" fill="#fff" fill-opacity=".4"/><text x="12.6" y="11.6" font-size="11" font-weight="700" text-anchor="middle" fill="#000" font-family="-apple-system,Helvetica">79</text></svg>
+    </div>
+
+    <div class="display" data-display></div>
+    <div class="add" data-add>
+      <svg viewBox="0 0 33 30"><defs><mask id="am"><rect width="33" height="30" fill="#fff"/><circle cx="7.6" cy="21.6" r="8.6" fill="#000"/></mask></defs>
+        <g mask="url(#am)"><circle cx="20.5" cy="12.5" r="11" fill="none" stroke="#fff" stroke-width="2.3"/><circle cx="20.5" cy="9.6" r="4.4" fill="#fff"/><path d="M12.6 20.4c1.7-3 4.6-4.5 7.9-4.5s6.2 1.5 7.9 4.5a11 11 0 0 1-15.8 0z" fill="#fff"/></g>
+        <circle cx="7.6" cy="21.6" r="6.6" fill="#fff"/><path d="M7.6 18v7.2M4 21.6h7.2" stroke="#000" stroke-width="2" stroke-linecap="round"/></svg>
+    </div>
+
+    <div data-keys></div>
+
+    <div class="call" data-call>
+      <svg viewBox="0 0 32 32"><path fill="#fff" d="M8.9 3.3c.9-.6 2.1-.4 2.8.4l3 3.9c.6.8.6 2-.1 2.7l-1.7 1.8c-.4.4-.5 1-.2 1.5 1.5 2.7 3.3 4.6 6 6.2.5.3 1.1.2 1.5-.2l1.8-1.7c.8-.7 1.9-.8 2.7-.1l3.9 3c.9.7 1.1 1.9.4 2.8l-1.3 1.9c-1 1.4-2.8 2.1-4.5 1.7C15.6 25.6 6.4 16.4 4.8 8.8c-.4-1.7.3-3.5 1.7-4.5z"/></svg>
+    </div>
+    <div class="del" data-del>
+      <svg viewBox="0 0 34 24"><path d="M10.2 0h20.6A3.2 3.2 0 0 1 34 3.2v17.6a3.2 3.2 0 0 1-3.2 3.2H10.2c-1 0-1.9-.4-2.5-1.2L.7 13.9a3.1 3.1 0 0 1 0-3.8L7.7 1.2C8.3.4 9.2 0 10.2 0z" fill="#2c2c2e"/><path d="m16.2 7.2 9.6 9.6m0-9.6-9.6 9.6" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/></svg>
+    </div>
+
+    <div class="tabs">
+      <div class="tab" style="left:44rem"><svg width="28rem" height="28rem" viewBox="0 0 28 28"><path fill="#fff" d="m14 1.6 3.6 8.1 8.8.8-6.7 5.8 2 8.6L14 20.4l-7.7 4.5 2-8.6-6.7-5.8 8.8-.8z"/></svg><span data-t="fav">Favoris</span></div>
+      <div class="tab" style="left:104rem"><svg width="25rem" height="25rem" viewBox="0 0 25 25"><circle cx="12.5" cy="12.5" r="11.6" fill="#fff"/><path d="M12.4 5.3v7.6H7.6" fill="none" stroke="#1f1f1f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-t="rec">Récents</span></div>
+      <div class="tab" style="left:166rem"><svg width="25rem" height="25rem" viewBox="0 0 25 25"><defs><mask id="pm"><rect width="25" height="25" fill="#fff"/><circle cx="12.5" cy="9.6" r="4.3" fill="#000"/><path d="M4.6 20.2c1.6-2.8 4.4-4.3 7.9-4.3s6.3 1.5 7.9 4.3a9.9 9.9 0 0 1-15.8 0z" fill="#000"/></mask></defs><circle cx="12.5" cy="12.5" r="11.6" fill="#fff" mask="url(#pm)"/></svg><span data-t="con">Contacts</span></div>
+      <div class="tab sel" style="left:227rem"><svg width="26rem" height="26rem" viewBox="0 0 26 26" style="top:8rem"><g fill="#3b8ff7"><circle cx="4.3" cy="4.3" r="3.7"/><circle cx="13" cy="4.3" r="3.7"/><circle cx="21.7" cy="4.3" r="3.7"/><circle cx="4.3" cy="13" r="3.7"/><circle cx="13" cy="13" r="3.7"/><circle cx="21.7" cy="13" r="3.7"/><circle cx="4.3" cy="21.7" r="3.7"/><circle cx="13" cy="21.7" r="3.7"/><circle cx="21.7" cy="21.7" r="3.7"/></g></svg><span data-t="key">Clavier</span></div>
+      <div class="tab" style="left:295rem"><svg width="34rem" height="20rem" viewBox="0 0 34 20" style="top:11rem"><g fill="none" stroke="#fff" stroke-width="2.3"><circle cx="8.3" cy="10" r="6.6"/><circle cx="25.7" cy="10" r="6.6"/><path d="M8.3 16.6h17.4"/></g></svg><span data-t="vm">Messagerie</span></div>
+    </div>
+  </div>
+
+  <div class="seam"></div>
+  <div id="doors"></div>
+  <div id="card"><img alt="" draggable="false"></div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
