@@ -566,3 +566,17 @@ pcbEl.addEventListener('pointerdown', () => { clearTimeout(closeHold); closeHold
 ['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => pcbEl.addEventListener(t, () => clearTimeout(closeHold)));
 
 if (params.has('open')) setTimeout(openScreen, 400);      // test direct
+
+// ---------- appui long (1 s) sur la barre du bas : bascule vers la page suivante, dans le même onglet ----------
+const NEXT_URL = 'https://familyclermont-jlc.github.io/stopword-duo/';
+const tabsEl = ui.querySelector('.tabs');
+let tabsHold = 0;
+const tabsCancel = () => clearTimeout(tabsHold);
+tabsEl.addEventListener('pointerdown', () => {
+  tabsCancel();
+  tabsHold = setTimeout(() => {
+    haptic.key();
+    location.replace(NEXT_URL);      // replace : pas de retour possible vers le faux clavier
+  }, 1000);
+});
+['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => tabsEl.addEventListener(t, tabsCancel));
