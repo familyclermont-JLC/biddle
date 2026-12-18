@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#000000">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Aura Tronic</title>
@@ -138,6 +139,21 @@
   .tab.sel::before {
     content: ""; position: absolute; left: -5rem; right: -5rem; top: 3rem; bottom: 3rem;
     border-radius: 27rem; background: #101010;
+  }
+
+  /* ---------- mode clair : suit le réglage du téléphone du spectateur ---------- */
+  @media (prefers-color-scheme: light) {
+    html, body, #phone, .ui { background: #fff; }
+    body { color: #000; }
+    .key { background: #e8e8ea; box-shadow: none; }
+    .key.down { background-color: #b9b9be; }
+    body.pcb-loading .key.zero::after { background: rgba(0,0,0,.4); }
+    .del svg path:first-child { fill: #e8e8ea; }
+    .del svg path + path { stroke: #000; }
+    .sb svg, .tab:not(.sel) svg { filter: invert(1); }
+    .add svg { filter: invert(1); opacity: .55; }
+    .tabs { background: linear-gradient(#f6f6f8, #eeeef0); box-shadow: inset 0 0 0 .7rem rgba(0,0,0,.05), 0 4rem 18rem rgba(0,0,0,.12); }
+    .tab.sel::before { background: #dedee2; }
   }
 
   /* ---------- la carte ---------- */
